@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Aura Mycelia Web Visualization</title>
+    <style>
+        body { background: #05190f; margin: 0; overflow: hidden; }
+        canvas { display: block; margin: 0 auto; background: #05190f; }
+        #info {
+            position: absolute; top: 10px; left: 10px; color: #fff; font-family: sans-serif;
+            background: rgba(0,0,0,0.4); padding: 8px 16px; border-radius: 8px;
+        }
+    </style>
+</head>
+<body>
+<!-- Info box for user instructions -->
+<div id="info">
+    <b>Aura Mycelia Web Visualization</b><br>
+    Press <b>N</b> to add a new tendril.<br>
+    Tendrils grow automatically every 10 seconds.
+</div>
+<canvas id="myceliumCanvas" width="800" height="800"></canvas>
+<script>
+/*
+Aura Mycelia Web Visualization
+------------------------------
+A generative art simulation of a mycelial network, visualized as growing and animating tendrils within a vessel.
+Tendrils grow organically from nodes, with energy pulses animating along their paths. New tendrils are triggered
+automatically every 10 seconds, and can also be manually triggered by pressing 'N'.
+
+Author: Michal Uchwat
+Date: 2024-08-01
+Contact: uchwatmichal@gmail.com
+License: MIT
+
+How the program works:
+----------------------
+- The canvas displays a circular "vessel" in which the mycelium network grows.
+- The network starts with a single node at the center.
+- Tendrils (lines) grow from existing nodes to random points within the vessel, with organic, random movement.
+- When a tendril finishes growing, it creates a new node at its tip, which can then spawn more tendrils.
+- A yellow "current" animates along each active tendril.
+- Nodes briefly "bloom" (glow) when created.
+- Every 10 seconds, a new tendril is automatically triggered.
+- Pressing 'N' on the keyboard also triggers a new tendril.
+- The animation runs at the browser's refresh rate using requestAnimationFrame.
+*/
+
+// --- CORE PARAMETERS ---
+// Color and geometry settings
+const COLOR_VESSEL_BG = "#05190f";      // Background color
+const COLOR_DORMANT = "#0a5028";        // Color for dormant tendrils and vessel outline
+const COLOR_CURRENT = "#ffff00";        // Color for active current animation
+const COLOR_BLOOM = "rgba(255,140,0,";  // Color for node bloom effect (with alpha)
+const SCREEN_WIDTH = 800;
+const SCREEN_HEIGHT = 800;
+const VESSEL_RADIUS = 380;
+const VESSEL_CENTER = { x: SCREEN_WIDTH / 2, y: SCREEN_HEIGHT / 2 };
+
+const GROWTH_SPEED = 1.5;      // How fast tendrils grow (pixels per frame)
+const CURRENT_SPEED = 2.0;     // How fast the yellow current moves
+const TURN_FACTOR = 0.4;       // How much a tendril can randomly turn
+const BLOOM_DURATION = 120;    // How long a node blooms (in frames)
+
+// --- CLASS DEFINITIONS ---
+
+// Node: Represents a connection point in the network
+class Node {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.radius = 5;
+        this.bloomTimer = 0; // Timer for bloom animation
+    }
+    // Start the bloom effect for this node
+    startBloom() {
+        this.bloomTimer = BLOOM_DURATION;
+    }
+    // Update the bloom timer each frame
+    update() {
+        if (this.bloomTimer > 0) this.bloomTimer--;
+    }
+    // Draw the node and its bloom effect if active
+    draw(ctx) {
+        // Draw bloom effect as a glowing, fading circle
+        if (this.bloomTimer > 0) {
+            let alpha = this.bloomTimer / BLOOM_DURATION;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius * 2, 0, 2 * Math.PI);
+            ctx.fillStyle = "rgba(255,140,0," + alpha + ")";
+            ctx.fill();
+            ctx.restore();
+        }
+        // Draw the node itself
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, 2 * Math.PI);
+        ctx.fillStyle = COLOR_DORMANT;
+        ctx.fill();
+    }
+}
+
+// Tendril: Represents a single growing, living connection
+class Tendril {
+    constructor(startNode, endPos) {
+        this.startNode = startNode; // Node where the tendril starts
+        this.endPos = endPos;       // Target position for the tendril
+        this.path = [ { x: startNode.x, y: startNode.y } ]; // List of points along the tendril
+        this.state = "GROWING";     // Can be GROWING, ACTIVE, DORMANT
+        this.currentProgress = 0.0; // For animating the yellow current
+        this.targetReached = false; // Whether the tendril has finished growing
+        this.endNode = null;        // Node created at the end of the tendril
+    }
+    // Update the tendril's growth or animation each frame
+    update() {
+        if (this.state === "GROWING" && !this.targetReached) {
+            let last = this.path[this.path.length - 1];
+            let dx = this.endPos.x - last.x;
+            let dy = this.endPos.y - last.y;
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            if (dist === 0) {
+                // Already at the end
+                this.targetReached = true;
+                this.state = "ACTIVE";
+                return;
+            }
+            // Calculate direction to target with some randomness for organic look
+            let dirX = dx / dist;
+            let dirY = dy / dist;
+            dirX += (Math.random() * 2 - 1) * TURN_FACTOR;
+            dirY += (Math.random() * 2 - 1) * TURN_FACTOR;
+            let dirLen = Math.sqrt(dirX*dirX + dirY*dirY);
+            dirX /= dirLen;
+            dirY /= dirLen;
+            let newX = last.x + dirX * GROWTH_SPEED;
+            let newY = last.y + dirY * GROWTH_SPEED;
+            // Check if new point is still inside the vessel
+            let vesselDist = Math.sqrt((newX - VESSEL_CENTER.x)**2 + (newY - VESSEL_CENTER.y)**2);
+            if (vesselDist < VESSEL_RADIUS) {
+                this.path.push({ x: newX, y: newY });
+            } else {
+                // If it hits the edge, stop growing and create a new node
+                this.targetReached = true;
+                this.state = "ACTIVE";
+                this.endNode = new Node(this.path[this.path.length-1].x, this.path[this.path.length-1].y);
+                this.endNode.startBloom();
+            }
+            // If close enough to the destination, finish growing
+            if (dist < GROWTH_SPEED) {
+                this.path.push({ x: this.endPos.x, y: this.endPos.y });
+                this.targetReached = true;
+                this.state = "ACTIVE";
+                this.endNode = new Node(this.endPos.x, this.endPos.y);
+                this.endNode.startBloom();
+            }
+        } else if (this.state === "ACTIVE") {
+            // Animate the yellow current along the tendril
+            this.currentProgress += CURRENT_SPEED;
+            if (this.currentProgress > this.path.length - 1) {
+                this.currentProgress = 0; // Loop the current
+            }
+        }
+    }
+    // Draw the tendril and its current animation
+    draw(ctx) {
+        // Draw the main tendril path
+        if (this.path.length > 1) {
+            ctx.beginPath();
+            ctx.moveTo(this.path[0].x, this.path[0].y);
+            for (let i = 1; i < this.path.length; i++) {
+                ctx.lineTo(this.path[i].x, this.path[i].y);
+            }
+            ctx.strokeStyle = COLOR_DORMANT;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+        // Draw the moving yellow current
+        if (this.state === "ACTIVE" && this.path.length > 1) {
+            let idx = Math.floor(this.currentProgress);
+            let pt = this.path[idx];
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
+            ctx.fillStyle = COLOR_CURRENT;
+            ctx.fill();
+        }
+    }
+}
+
+// Mycelium: Manages the entire network of nodes and tendrils
+class Mycelium {
+    constructor() {
+        // Start with a central node
+        this.nodes = [ new Node(VESSEL_CENTER.x, VESSEL_CENTER.y) ];
+        this.tendrils = [];
+    }
+    // Create a new tendril from a random node to a random point within the vessel
+    addNewConnection() {
+        if (this.nodes.length === 0) return;
+        let startNode = this.nodes[Math.floor(Math.random() * this.nodes.length)];
+        let angle = Math.random() * 2 * Math.PI;
+        let radius = Math.random() * VESSEL_RADIUS;
+        let endPos = {
+            x: VESSEL_CENTER.x + radius * Math.cos(angle),
+            y: VESSEL_CENTER.y + radius * Math.sin(angle)
+        };
+        let t = new Tendril(startNode, endPos);
+        this.tendrils.push(t);
+    }
+    // Update all tendrils and nodes each frame
+    update() {
+        for (let t of this.tendrils) {
+            t.update();
+            // If a new node was created at the end of a tendril, add it to the network
+            if (t.targetReached && t.endNode && !this.nodes.includes(t.endNode)) {
+                this.nodes.push(t.endNode);
+            }
+        }
+        for (let n of this.nodes) n.update();
+        // Occasionally activate a dormant tendril or deactivate an active one for dynamic effect
+        let dormant = this.tendrils.filter(t => t.state === "DORMANT");
+        if (Math.random() < 0.01 && dormant.length > 0) {
+            dormant[Math.floor(Math.random() * dormant.length)].state = "ACTIVE";
+        }
+        let active = this.tendrils.filter(t => t.state === "ACTIVE");
+        if (Math.random() < 0.01 && active.length > 0) {
+            active[Math.floor(Math.random() * active.length)].state = "DORMANT";
+        }
+    }
+    // Draw the vessel, all tendrils, and all nodes
+    draw(ctx) {
+        // Draw the vessel outline
+        ctx.beginPath();
+        ctx.arc(VESSEL_CENTER.x, VESSEL_CENTER.y, VESSEL_RADIUS, 0, 2 * Math.PI);
+        ctx.strokeStyle = COLOR_DORMANT;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // Draw all tendrils
+        for (let t of this.tendrils) t.draw(ctx);
+        // Draw all nodes
+        for (let n of this.nodes) n.draw(ctx);
+    }
+}
+
+// --- MAIN ANIMATION LOOP ---
+
+const canvas = document.getElementById('myceliumCanvas');
+const ctx = canvas.getContext('2d');
+const mycelium = new Mycelium();
+
+let frameCount = 0;
+const TENDRIL_INTERVAL = 600; // 10 seconds at 60 FPS
+
+// The main animation loop, called every frame
+function loop() {
+    // Every 10 seconds, add a new tendril automatically
+    frameCount++;
+    if (frameCount >= TENDRIL_INTERVAL) {
+        mycelium.addNewConnection();
+        frameCount = 0;
+    }
+
+    // Update the network (grow tendrils, animate currents, etc.)
+    mycelium.update();
+
+    // Clear the canvas and fill with background color
+    ctx.fillStyle = COLOR_VESSEL_BG;
+    ctx.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+
+    // Draw the vessel, tendrils, and nodes
+    mycelium.draw(ctx);
+
+    // Request the next animation frame
+    requestAnimationFrame(loop);
+}
+
+// --- KEYBOARD HANDLING ---
+// Listen for 'N' key to manually add a new tendril
+window.addEventListener('keydown', function(e) {
+    if (e.key === 'n' || e.key === 'N') {
+        mycelium.addNewConnection();
+    }
+});
+
+// --- START THE ANIMATION ---
+loop();
+
+</script>
+</body>
+</html>
